@@ -1,0 +1,117 @@
+name: build
+
+on:
+  schedule:
+    - cron: "23 */6 * * *"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Upstream tag to build (default latest release)
+        required: false
+      force:
+        description: Rebuild even if the release exists
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: build
+  cancel-in-progress: false
+
+env:
+  PKG_RELEASE: "1"
+  USIGN_COMMIT: c4c72b1b07945ee192361dc751291a7c98d6adcd
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.check.outputs.tag }}
+      build: ${{ steps.check.outputs.build }}
+    steps:
+      - id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_TAG: ${{ inputs.tag }}
+          FORCE: ${{ inputs.force }}
+        run: |
+          tag=${INPUT_TAG:-$(gh api repos/tailscale/tailscale/releases/latest -q .tag_name)}
+          echo "tag=$tag" >>"$GITHUB_OUTPUT"
+          if [ "$FORCE" != true ] && gh release view "$tag-$PKG_RELEASE" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "build=false" >>"$GITHUB_OUTPUT"
+          else
+            echo "build=true" >>"$GITHUB_OUTPUT"
+          fi
+
+  build:
+    needs: check
+    if: needs.check.outputs.build == 'true'
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/checkout@v4
+        with:
+          repository: tailscale/tailscale
+          ref: ${{ needs.check.outputs.tag }}
+          path: src
+
+      - name: Build usign
+        run: |
+          git clone -q https://git.openwrt.org/project/usign.git /tmp/usign
+          git -C /tmp/usign checkout -q "$USIGN_COMMIT"
+          cmake -S /tmp/usign -B /tmp/usign/build >/dev/null
+          cmake --build /tmp/usign/build >/dev/null
+
+      - name: Build packages
+        run: sh scripts/build.sh src out "$PKG_RELEASE"
+
+      - name: Sign feed
+        env:
+          USIGN_SECRET_KEY: ${{ secrets.USIGN_SECRET_KEY }}
+        run: |
+          umask 077
+          printf '%s\n' "$USIGN_SECRET_KEY" >/tmp/usign.sec
+          for d in out/feed/*/; do
+            /tmp/usign/build/usign -S -m "$d/Packages" -s /tmp/usign.sec -x "$d/Packages.sig"
+            /tmp/usign/build/usign -V -p key-build.pub -m "$d/Packages" -x "$d/Packages.sig"
+          done
+          rm -f /tmp/usign.sec
+          fp=$(/tmp/usign/build/usign -F -p key-build.pub)
+          cp key-build.pub "out/feed/$fp"
+          cp key-build.pub out/feed/key-build.pub
+          cp src/LICENSE out/feed/LICENSE.tailscale
+          printf '<!doctype html><title>openwrt-tailscale-slim</title><p>Tailscale %s opkg feed. See <a href="https://github.com/%s">the repository</a> for setup.</p>\n' \
+            "$(cat out/version)" "$GITHUB_REPOSITORY" >out/feed/index.html
+
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.check.outputs.tag }}
+        run: |
+          rel="$TAG-$PKG_RELEASE"
+          gh release delete "$rel" -y --cleanup-tag 2>/dev/null || true
+          gh release create "$rel" out/feed/*/*.ipk src/LICENSE#LICENSE.tailscale \
+            --title "$rel" --notes "Slim build of Tailscale $TAG."
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: out/feed
+
+      - id: deploy
+        uses: actions/deploy-pages@v4
+
+      - name: Record version
+        run: |
+          cat out/version >VERSION
+          git config user.name github-actions[bot]
+          git config user.email 41898282+github-actions[bot]@users.noreply.github.com
+          git add VERSION
+          git diff --cached --quiet || { git commit -m "built $(cat VERSION)" && git push; }
