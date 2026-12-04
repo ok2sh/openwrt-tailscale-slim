@@ -2,7 +2,17 @@
 
 A signed opkg feed with a slim Tailscale build for OpenWrt routers with 128 MiB of RAM, such as the GL.iNet Mango (GL-MT300N-V2). A GitHub Actions workflow rebuilds it for every upstream release.
 
-On a Mango, stock `tailscaled` used about 70 MB of RAM, more than half the device. This build keeps only what a router needs to join a tailnet, with the CLI built in: one 16 MB binary in a 5 MB package, instead of 74 MB of binaries. It is not packed with UPX, because UPX loads the whole program into RAM.
+This build keeps only what a router needs to join a tailnet, with the CLI built in. It is not packed with UPX, because UPX loads the whole program into RAM.
+
+Measured on a GL.iNet Mango (OpenWrt 22.03, 118 MiB usable RAM, 17 tailnet peers):
+
+| | Stock 1.102.4 | Slim 1.106.3 |
+| --- | --- | --- |
+| Binaries on disk | 74 MB (two binaries) | 16 MB (one binary) |
+| Package download | | 5.3 MB |
+| `tailscaled` RSS | 70 MB | 21 MB |
+| `tailscaled` heap (RssAnon) | 51 MB | 6 MB |
+| Router MemAvailable | 25 MB | 69 MB |
 
 ## Quickstart
 
