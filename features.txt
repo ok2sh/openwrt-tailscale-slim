@@ -1,0 +1,6 @@
+# Tailscale features kept in the build. Everything else is omitted with --min.
+osrouter
+nattraversal
+cli
+ipnbus
+bakedroots
